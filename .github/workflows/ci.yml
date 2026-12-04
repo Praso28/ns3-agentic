@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Unit tests
+        run: python -m pytest -q
+      - name: Simulation smoke run (all scenarios)
+        env:
+          OLLAMA_ENABLED: "0"
+        run: |
+          for s in f1_failure f2_congestion f3_network combo; do
+            python run.py --engine simulation --scenario scenarios/$s.json
+          done
+      - name: Build demo site
+        run: python scripts/build_demo_site.py --out site

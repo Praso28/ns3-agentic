@@ -12,6 +12,14 @@ from src.simulation.fault_profiles import load_scenario_file
 logger = logging.getLogger(__name__)
 
 _CONTROL_CHANNEL_DEFAULT = "/tmp/ai5g-control.jsonl"
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _resolve_workdir(workdir: Optional[str]) -> Optional[str]:
+    """Resolve a relative scenario workdir against the repository root."""
+    if not workdir or os.path.isabs(workdir):
+        return workdir
+    return os.path.join(_REPO_ROOT, workdir)
 
 
 @dataclass(frozen=True)
@@ -83,7 +91,7 @@ class Ns3Runner:
 
         runtime = Ns3RuntimeConfig(
             command=command,
-            workdir=ns3_conf.get("workdir"),
+            workdir=_resolve_workdir(ns3_conf.get("workdir")),
             control_channel=ns3_conf.get("control_channel", _CONTROL_CHANNEL_DEFAULT),
         )
         logger.info(

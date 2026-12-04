@@ -1,78 +1,69 @@
-# ai5g-ns3
+# ns3-agentic
 
-Simulation-driven AI agent pipeline for 5G core fault detection and response.
+[![CI](https://github.com/Praso28/ns3-agentic/actions/workflows/ci.yml/badge.svg)](https://github.com/Praso28/ns3-agentic/actions/workflows/ci.yml)
 
-## Core Principle
+An autonomous agent that watches network telemetry from an ns-3 simulation, detects faults, takes a corrective action, checks that the action worked, and writes a plain-language explanation of each incident.
 
-REAL METRICS -> REAL DETECTION -> REAL ACTION -> REAL VERIFICATION -> LLM EXPLANATION
+**Demo:** https://praso28.github.io/ns3-agentic/ replays a recorded run of the built-in simulation engine in the dashboard. It is not live ns-3; run it locally for that.
 
-## Repository Layout
+![Dashboard replaying a simulation run](docs/dashboard.png)
 
-- `src/simulation/`: scenario and fault-driven simulation stream.
-- `src/collector/`: bridge/parser that normalizes raw simulation metrics.
-- `src/agent/`: observer, diagnoser, confidence, planner, executor, verifier.
-- `src/llm/`: explanation-only output layer.
-- `src/utils/`: runtime config and report logging.
-- `scenarios/`: fault scenarios (`f1`, `f2`, `f3`, `combo`).
-- `reports/`: generated audit and final report artifacts.
+```
+metrics -> detect -> diagnose -> decide -> act -> verify -> explain
+```
 
-## Quick Start
+Decisions are deterministic and rule-based. The LLM (Ollama, optional) only writes explanations; it never changes a decision or triggers an action.
+
+## Faults handled
+
+| Fault | Meaning | Action | Mode |
+|---|---|---|---|
+| F1 | Node failure (throughput collapses, node down) | `restart_node` | ACT |
+| F2 | Congestion (latency spike plus throughput drop) | `reduce_load` | ACT |
+| F3 | Link degradation (packet loss plus jitter) | none | ADVISE |
+
+An incident opens only when confidence is at least 0.55, the anomaly has persisted for at least 25% of the recent window, and no other incident is in its cooldown. After each action the verifier compares a post-action window to the pre-action window and marks the incident `RESOLVED`, retries it, or `ESCALATE`s after two failed retries.
+
+## Quick start (simulation, no ns-3 needed)
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python run.py --engine simulation
+OLLAMA_ENABLED=0 python run.py --engine simulation --scenario scenarios/combo.json
+uvicorn src.dashboard.server:app --host 127.0.0.1 --port 8080   # then open http://127.0.0.1:8080
 ```
 
-Optional scenario stream run:
+Scenarios live in `scenarios/` (`f1_failure`, `f2_congestion`, `f3_network`, `combo`). Each run writes `reports/live_metrics.jsonl`, `reports/audit.jsonl` and `reports/final_report.json`; the dashboard streams the first and summarizes the last.
+
+To rebuild the static demo site locally: `python scripts/build_demo_site.py --out site`.
+
+## Real ns-3 mode
 
 ```bash
-python src/simulation/scenario_runner.py --scenario scenarios/f2_congestion.json
-```
-
-## Real ns-3 Mode (Required Spec Path)
-
-Deploy ns-3 first:
-
-```bash
-./scripts/deploy_ns3.sh
-```
-
-Run with real mode:
-
-```bash
-python run.py --engine real --scenario scenarios/ns3_real_template.json
+./scripts/deploy_ns3.sh            # clones and builds ns-3 into tools/ns-3-dev (needs sudo for apt)
+make run-real                      # syncs assets/ns3/ai5g-metrics.cc into ns-3 and runs the agent
+make run-real-faulttest            # same, with the ns-3 app's built-in faults enabled
+make evaluate-real                 # repeated runs, writes reports/evaluation_summary.{json,md}
+make help                          # every target and override
 ```
 
 Real mode contract:
 
-- The ns-3 program must print one JSON metric record per line to stdout.
-- Each record must include: `timestamp`, `latency`, `throughput`, `packet_loss`, `jitter`.
-- Optional prefix `METRIC ` is supported (e.g., `METRIC { ... }`).
-- To support control actions, ns-3 should watch the configured `control_channel` JSONL file.
-	- `restart_node` and `reduce_load` actions are written there by the agent.
+- The ns-3 program prints one JSON metric record per line to stdout (an optional `METRIC ` prefix is allowed).
+- Each record includes `timestamp`, `latency`, `throughput`, `packet_loss`, `jitter`.
+- For control actions, ns-3 watches the `control_channel` JSONL file, where the agent writes `restart_node` and `reduce_load` commands.
 
-Scenario config keys for real mode:
+Scenario keys: `ns3.command` (launch command), `ns3.workdir` (ns-3 checkout; relative paths are resolved from the repo root), `ns3.control_channel`.
 
-- `ns3.command`: command to launch ns-3 process.
-- `ns3.workdir`: ns-3 repository working directory.
-- `ns3.control_channel`: path for action command JSONL.
+## Repository layout
 
-## Pipeline
-
-`run.py` executes:
-
-1. simulation stream (real ns-3 process in `--engine real`)
-2. collector normalization
-3. observer anomaly detection
-4. diagnoser fault mapping
-5. confidence scoring
-6. planner decision
-7. executor control action
-8. verifier post-action check
-9. audit logging
-10. LLM explanation (non-binding)
+- `src/simulation/` simulation engine and the ns-3 process runner
+- `src/collector/` bridge and parser that normalize raw metrics
+- `src/agent/` observer, diagnoser, confidence, planner, executor, verifier
+- `src/llm/` explanation-only layer (Ollama with deterministic fallback)
+- `src/dashboard/` FastAPI + WebSocket dashboard
+- `assets/ns3/ai5g-metrics.cc` the ns-3 application that emits metrics and obeys control commands
+- `scripts/` ns-3 setup, repeated evaluation, demo-site build
 
 ## KPI And Anomaly Formulas
 
@@ -93,17 +84,11 @@ Adaptive anomaly detection in the observer uses rolling-window formulas:
 - `jitter_threshold = max(jitter_floor, mean_jitter + k_jit_std * std_jitter)`
 
 Signals are then converted into weighted severity using positive z-scores, and persistence is computed from anomaly frequency over the sliding window.
-
-## Notes
-
-- Decision logic is deterministic and rule-based.
-- LLM layer does not modify decisions or trigger actions.
-- Reports are written to `reports/audit.jsonl` and `reports/final_report.json`.
-- `--engine real` is the production/spec path; `--engine simulation` is a local fallback.
+Only healthy (non-anomalous) samples are added to the rolling baseline, so a sustained fault keeps being detected instead of becoming the new "normal" after a few seconds.
 
 ## Ollama-Backed Final Report
 
-The explainer now calls Ollama for incident text and the final run report when available.
+The explainer calls Ollama for incident text and the final run report when available.
 If Ollama is offline/unreachable, the pipeline automatically falls back to deterministic local text.
 
 Default endpoint/model:
@@ -130,68 +115,7 @@ ollama pull qwen2.5:1.5b
 OLLAMA_MODEL=qwen2.5:1.5b python run.py --engine real --scenario scenarios/ns3_real_template.json
 ```
 
-## Live Dashboard
-
-Install/update Python dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-Run dashboard server:
-
-```bash
-uvicorn src.dashboard.server:app --reload --host 0.0.0.0 --port 8080
-```
-
-If websocket live stream does not connect, install websocket runtime deps:
-
-```bash
-pip install websockets wsproto
-```
-
-Open:
-
-```text
-http://127.0.0.1:8080
-```
-
-The dashboard streams live updates from `reports/live_metrics.jsonl` and summary from `reports/final_report.json`.
-
-Tip: if you run `./ns3 ...` and see exit code 127, run the command from `tools/ns-3-dev` or use absolute path `/home/pranay/ai5g/ns3-agentic/tools/ns-3-dev/ns3`.
-
-## Short Commands (Mentor Demo Friendly)
-
-Use the `Makefile` so you do not need long CLI flags every time:
-
-```bash
-make help
-make dashboard
-make run-real
-make run-real-faulttest
-make evaluate-real
-make run-real-ollama
-make mentor-demo
-```
-
-Before real runs, the project syncs the tracked ns-3 app source from `assets/ns3/ai5g-metrics.cc`
-into the local ns-3 workspace (`tools/ns-3-dev/scratch/ai5g-metrics.cc`) via:
-
-```bash
-make sync-ns3-app
-```
-
-Useful overrides:
-
-```bash
-make run-real DURATION=60
-make run-real-ollama OLLAMA_MODEL=qwen2.5:1.5b
-make run-real-faulttest DURATION=120 REALTIME=0
-make evaluate-real DURATION=120 REALTIME=0
-make evaluate-real DURATION=120 REALTIME=0 SEED=7
-```
-
-## Submission-Ready Validation Workflow
+## Validation workflow (real ns-3)
 
 Use this sequence for reproducible reporting:
 
@@ -224,3 +148,21 @@ Status labels used in evaluation summary:
 - `FAIR`: average resolution ratio >= 0.50 and < 0.80
 - `NEEDS_TUNING`: average resolution ratio < 0.50
 - `INCONCLUSIVE`: no incidents triggered across successful runs
+## Known limitations
+
+- In the simulation engine, link degradation (F3) raises latency and lowers throughput enough that the diagnoser often labels it F2. The agent then applies `reduce_load`, the verifier sees no recovery, and the incident is escalated; the demo shows this honestly.
+- The simulation engine is a stand-in for local testing and the demo. Detection thresholds were tuned for the real ns-3 app.
+
+## Development
+
+```bash
+python -m pytest -q
+```
+
+CI runs the tests on Python 3.10 and 3.12, runs every simulation scenario, and builds the demo site. The `Demo site` workflow publishes it to GitHub Pages on every push to `main`.
+
+Related: [FaultDetection](https://github.com/Praso28/FaultDetection) applies the same detect, act, verify loop to a free5GC 5G core.
+
+## License
+
+Apache 2.0, see [LICENSE](LICENSE).

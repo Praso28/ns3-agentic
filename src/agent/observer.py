@@ -8,6 +8,8 @@ class Observer:
 	def __init__(self, window_seconds: int = WINDOW_SECONDS, thresholds: Thresholds = Thresholds()) -> None:
 		self.window_seconds = window_seconds
 		self.thresholds = thresholds
+		# Baseline window: only healthy (non-anomalous) samples are added, so a
+		# sustained fault does not get absorbed into "normal" after a few seconds.
 		self.window: Deque[Dict] = deque(maxlen=window_seconds)
 		self.signal_history: Deque[bool] = deque(maxlen=window_seconds)
 
@@ -26,8 +28,8 @@ class Observer:
 		return max(0.0, (value - mean_value) / max(std_value, self.thresholds.epsilon))
 
 	def observe(self, snapshot: Dict) -> Dict:
-		self.window.append(snapshot)
 		if len(self.window) < max(6, self.window_seconds // 4):
+			self.window.append(snapshot)
 			return {
 				"anomaly": False,
 				"signals": {},
@@ -85,6 +87,8 @@ class Observer:
 		active_count = sum(1 for value in signals.values() if value)
 		anomaly = active_count > 0
 		self.signal_history.append(anomaly)
+		if not anomaly:
+			self.window.append(snapshot)
 
 		z_latency = self._positive_z(snapshot["latency_ms"], mean_latency, std_latency)
 		z_throughput_drop = self._positive_z(mean_throughput - snapshot["throughput_mbps"], 0.0, std_throughput)
