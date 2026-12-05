@@ -202,7 +202,7 @@
     <div class="hero">
       <div>
         <h1>ai5g Real-Time Operations Dashboard</h1>
-        <div class="sub">Live NS-3 telemetry, incident timeline, and LLM post-run narrative</div>
+        <div class="sub" id="subtitle">Live NS-3 telemetry, incident timeline, and LLM post-run narrative</div>
       </div>
       <div class="hero-right">
         <div class="pill"><span id="liveDot" class="dot"></span><span id="liveState">offline</span></div>
@@ -388,14 +388,24 @@
       timelineBody.innerHTML = "";
       for (const inc of incidents || []) {
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td>${inc.metric_timestamp ?? "-"}</td><td>${inc.fault ?? "-"}</td><td>${inc.action ?? "-"}</td><td>${inc.verification_state ?? "-"}</td><td>${inc.llm_explanation ?? ""}</td>`;
+        // textContent, not innerHTML: explanations come from an LLM and must not be rendered as HTML.
+        for (const value of [inc.metric_timestamp ?? "-", inc.fault ?? "-", inc.action ?? "-", inc.verification_state ?? "-", inc.llm_explanation ?? ""]) {
+          const td = document.createElement("td");
+          td.textContent = String(value);
+          tr.appendChild(td);
+        }
         timelineBody.appendChild(tr);
       }
     }
 
+    // Replay mode: the static demo site sets window.AI5G_REPLAY to recorded files
+    // instead of talking to the FastAPI server.
+    const REPLAY = window.AI5G_REPLAY || null;
+
     async function refreshSummary() {
       try {
-        const r = await fetch("/api/summary?_=" + Date.now(), { cache: "no-store" });
+        const url = REPLAY ? REPLAY.summaryUrl : "/api/summary?_=" + Date.now();
+        const r = await fetch(url, { cache: "no-store" });
         const data = await r.json();
         const s = data.summary || {};
         const fc = s.fault_counts || {};
@@ -480,9 +490,33 @@
       };
     }
 
-    refreshSummary();
-    setInterval(refreshSummary, 2500);
-    connect();
+    async function replay() {
+      const r = await fetch(REPLAY.metricsUrl, { cache: "no-store" });
+      const events = (await r.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      setConnection(true);
+      $("conn").textContent = "REPLAY";
+      writeLine(`replaying ${events.length} recorded events`);
+      let i = 0;
+      const timer = setInterval(() => {
+        if (i >= events.length) {
+          clearInterval(timer);
+          refreshSummary();
+          writeLine("replay complete; restarting in 5s");
+          setTimeout(replay, 5000);
+          return;
+        }
+        updateFromEvent(events[i++]);
+      }, REPLAY.intervalMs || 150);
+    }
+
+    if (REPLAY) {
+      $("subtitle").textContent = "Recorded run of the simulation engine (not live ns-3), replayed in your browser. Run it locally against ns-3 for live telemetry.";
+      replay().catch((e) => writeLine("replay failed: " + e));
+    } else {
+      refreshSummary();
+      setInterval(refreshSummary, 2500);
+      connect();
+    }
   </script>
 </body>
 </html>

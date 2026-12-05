@@ -208,4 +208,6 @@ __marimo__/
 
 reports/*
 tools/ns-3-dev/*
-*.md
+
+# Generated demo site (built in CI)
+site/
